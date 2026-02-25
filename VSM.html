@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GSAP 实时动态供应链 VSM 控制台</title>
+    <script src="https://d3js.org/d3.v5.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/dagre-d3/0.6.4/dagre-d3.min.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;700&family=Inter:wght@400;600;700&display=swap');
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0b0f1a;
+            color: #e2e8f0;
+            overflow: hidden;
+        }
+
+        /* VSM Data Box Styles */
+        .node rect {
+            stroke: #334155;
+            stroke-width: 1px;
+            fill: #1e293b;
+        }
+
+        .node-supplier rect { fill: #2d1b10; stroke: #f97316; }
+        .node-process rect { fill: #0f172a; stroke: #3b82f6; }
+        .node-warehouse rect { fill: #061a11; stroke: #22c55e; }
+        .node-customer rect { fill: #1a1021; stroke: #a855f7; }
+
+        .edgePath path {
+            stroke: #475569;
+            stroke-width: 2px;
+            fill: none;
+        }
+
+        /* Animated Flow */
+        @keyframes flow {
+            to { stroke-dashoffset: -20; }
+        }
+        .edgePath.active path {
+            stroke: #60a5fa;
+            stroke-dasharray: 5, 5;
+            animation: flow 1s linear infinite;
+        }
+
+        /* KPI Logic Colors */
+        .status-good { color: #4ade80; font-weight: bold; } /* Green */
+        .status-bad { color: #f87171; font-weight: bold; }  /* Red */
+        
+        .target-label { font-size: 9px; color: #94a3b8; }
+
+        /* Timeline Ladder */
+        .timeline-container {
+            position: absolute;
+            bottom: 120px;
+            left: 0;
+            width: 100%;
+            height: 60px;
+            pointer-events: none;
+        }
+
+        .dashboard-container {
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.8);
+            backdrop-filter: blur(8px);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .data-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 2px;
+            background: #334155;
+            border: 1px solid #334155;
+            margin-top: 5px;
+        }
+        .data-cell {
+            background: #0f172a;
+            padding: 2px 4px;
+            font-size: 10px;
+            font-family: 'Roboto Mono', monospace;
+        }
+    </style>
+</head>
+<body>
+
+<div class="dashboard-container">
+    <!-- Header -->
+    <header class="p-4 flex justify-between items-center glass-panel">
+        <div class="flex items-center gap-4">
+            <div class="bg-blue-600 p-2 rounded-lg shadow-lg shadow-blue-900/20">
+                <i class="fas fa-industry text-xl text-white"></i>
+            </div>
+            <div>
+                <h1 class="text-xl font-bold text-white tracking-tight">润滑油价值流动态监控 (VSM Digital Twin)</h1>
+                <p class="text-slate-400 text-xs mt-0.5 font-mono">DATA SOURCE: GSAP Real-time API | Target Thresholds Active</p>
+            </div>
+        </div>
+        
+        <div class="flex items-center gap-4">
+            <div class="bg-slate-800/50 px-3 py-1.5 rounded border border-slate-700 text-right">
+                <div class="text-[10px] text-slate-500 font-bold uppercase">最后同步</div>
+                <div id="timestamp" class="text-blue-400 font-mono text-sm">--:--:--</div>
+            </div>
+            <button onclick="refreshData()" class="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded font-bold text-sm transition-all flex items-center gap-2">
+                <i class="fas fa-sync-alt"></i> 刷新数据
+            </button>
+        </div>
+    </header>
+
+    <!-- Legend & Status -->
+    <div class="px-6 py-2 flex gap-6 bg-slate-900/80 border-b border-slate-800 text-[11px]">
+        <div class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-green-500"></span> <span>优于/达到目标</span></div>
+        <div class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-red-500"></span> <span>超出目标阈值</span></div>
+        <div class="h-4 w-px bg-slate-700 mx-2"></div>
+        <div class="flex items-center gap-1.5 text-slate-400"><i class="fas fa-info-circle"></i> 目标值基于 2024 Q1 供应链规划设定</div>
+    </div>
+
+    <!-- Main VSM Canvas -->
+    <main class="flex-grow relative bg-[#0d1117]">
+        <svg id="vsm-canvas" width="100%" height="100%"></svg>
+        
+        <!-- Standard VSM Timeline Ladder Simulation -->
+        <div id="timeline-ladder" class="timeline-container"></div>
+    </main>
+
+    <!-- Global KPIs -->
+    <footer class="p-4 grid grid-cols-5 gap-4 bg-slate-900 border-t border-slate-800">
+        <div class="border-l-2 border-blue-500 pl-3">
+            <div class="text-slate-500 text-[10px] font-bold uppercase">生产提前期 (MLT)</div>
+            <div id="kpi-mlt" class="text-xl font-bold font-mono">--</div>
+        </div>
+        <div class="border-l-2 border-green-500 pl-3">
+            <div class="text-slate-500 text-[10px] font-bold uppercase">增值时间 (VAT)</div>
+            <div id="kpi-vat" class="text-xl font-bold font-mono">--</div>
+        </div>
+        <div class="border-l-2 border-orange-500 pl-3">
+            <div class="text-slate-500 text-[10px] font-bold uppercase">非增值时间 (NVAT)</div>
+            <div id="kpi-nvat" class="text-xl font-bold font-mono text-red-400">--</div>
+        </div>
+        <div class="border-l-2 border-yellow-500 pl-3">
+            <div class="text-slate-500 text-[10px] font-bold uppercase">价值流效率 (PCE)</div>
+            <div id="kpi-pce" class="text-xl font-bold font-mono">--</div>
+        </div>
+        <div class="border-l-2 border-purple-500 pl-3">
+            <div class="text-slate-500 text-[10px] font-bold uppercase">库存持有成本指标</div>
+            <div id="kpi-inv" class="text-xl font-bold font-mono">--</div>
+        </div>
+    </footer>
+    
+    <div class="w-full h-1 bg-slate-800"><div id="progress-bar" class="h-full bg-indigo-500 transition-all duration-1000"></div></div>
+</div>
+
+<script>
+    const REFRESH_INTERVAL = 25;
+    let timeLeft = REFRESH_INTERVAL;
+
+    // VSM Node Definitions with Targets
+    const vsmConfig = {
+        nodes: [
+            { id: 'SUP_BASE', label: '基础油供应', type: 'supplier', targetLT: 7.0, targetInv: 600 },
+            { id: 'SUP_ADD', label: '添加剂供应', type: 'supplier', targetLT: 20.0, targetInv: 80 },
+            { id: 'PROC_BLEND', label: '调合 (Blending)', type: 'process', targetLT: 1.5, targetInv: 30 },
+            { id: 'PROC_FILL', label: '灌装 (Filling)', type: 'process', targetLT: 0.8, targetInv: 15 },
+            { id: 'WH_CDC', label: '中心仓库 (CDC)', type: 'warehouse', targetLT: 2.0, targetInv: 1000 },
+            { id: 'CUST', label: '终端客户', type: 'customer', targetLT: 5.0, targetInv: 0 }
+        ],
+        edges: [
+            { from: 'SUP_BASE', to: 'PROC_BLEND', label: '散装物流', targetLT: 4.0 },
+            { from: 'SUP_ADD', to: 'PROC_BLEND', label: '集装箱', targetLT: 12.0 },
+            { from: 'PROC_BLEND', to: 'PROC_FILL', label: '管道', targetLT: 0.1 },
+            { from: 'PROC_FILL', to: 'WH_CDC', label: '搬运', targetLT: 0.5 },
+            { from: 'WH_CDC', to: 'CUST', label: '干线运输', targetLT: 4.0 }
+        ]
+    };
+
+    function generateRealTimeData() {
+        const rand = (val) => (val * (0.85 + Math.random() * 0.3)).toFixed(1);
+        
+        return {
+            nodes: vsmConfig.nodes.map(n => ({
+                ...n,
+                actualLT: parseFloat(rand(n.targetLT)),
+                actualInv: Math.round(rand(n.targetInv))
+            })),
+            edges: vsmConfig.edges.map(e => ({
+                ...e,
+                actualLT: parseFloat(rand(e.targetLT))
+            }))
+        };
+    }
+
+    function renderVSM() {
+        const data = generateRealTimeData();
+        const g = new dagreD3.graphlib.Graph().setGraph({
+            rankdir: 'LR',
+            nodesep: 60,
+            ranksep: 120,
+            marginx: 50,
+            marginy: 50
+        });
+
+        data.nodes.forEach(node => {
+            const ltColor = node.actualLT <= node.targetLT ? 'status-good' : 'status-bad';
+            const invColor = node.actualInv <= node.targetInv ? 'status-good' : 'status-bad';
+            
+            let html = `
+                <div class="flex flex-col w-40 overflow-hidden">
+                    <div class="bg-slate-700/50 p-1 text-[11px] font-bold text-center border-b border-slate-600">${node.label}</div>
+                    <div class="p-2 bg-slate-900/40">
+                        <div class="flex justify-between items-center text-[10px] mb-1">
+                            <span class="text-slate-500">LT Actual:</span>
+                            <span class="${ltColor}">${node.actualLT}d</span>
+                        </div>
+                        <div class="flex justify-between items-center text-[9px] mb-2 opacity-60">
+                            <span class="text-slate-400 italic">Target:</span>
+                            <span>${node.targetLT}d</span>
+                        </div>
+                        <div class="h-px bg-slate-700 my-1"></div>
+                        <div class="flex justify-between items-center text-[10px] mt-1">
+                            <span class="text-slate-500">Inv/WIP:</span>
+                            <span class="${invColor}">${node.actualInv}T</span>
+                        </div>
+                        <div class="flex justify-between items-center text-[9px] opacity-60">
+                            <span class="text-slate-400 italic">Target:</span>
+                            <span>${node.targetInv}T</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            g.setNode(node.id, {
+                labelType: "html",
+                label: html,
+                class: `node-${node.type}`,
+                padding: 0
+            });
+        });
+
+        data.edges.forEach(edge => {
+            const ltColorText = edge.actualLT <= edge.targetLT ? '#4ade80' : '#f87171';
+            const labelHtml = `
+                <div class="bg-slate-800/80 px-2 py-1 border border-slate-700 rounded text-[10px]">
+                    <div class="text-slate-400">${edge.label}</div>
+                    <div style="color: ${ltColorText}">LT: ${edge.actualLT}d</div>
+                </div>
+            `;
+
+            g.setEdge(edge.from, edge.to, {
+                labelType: "html",
+                label: labelHtml,
+                curve: d3.curveBasis,
+                class: "active"
+            });
+        });
+
+        const svg = d3.select("#vsm-canvas");
+        svg.selectAll("*").remove();
+        const inner = svg.append("g");
+
+        const render = new dagreD3.render();
+        render(inner, g);
+
+        // Styling
+        inner.selectAll("g.node rect").attr("rx", 4).attr("ry", 4);
+
+        // Center graph
+        const svgWidth = svg.node().getBoundingClientRect().width;
+        const svgHeight = svg.node().getBoundingClientRect().height;
+        const graphWidth = g.graph().width;
+        const graphHeight = g.graph().height;
+        inner.attr("transform", `translate(${(svgWidth - graphWidth) / 2}, ${(svgHeight - graphHeight) / 2})`);
+
+        // Global KPI Calculations
+        const totalLT = (data.nodes.reduce((s, n) => s + n.actualLT, 0) + data.edges.reduce((s, e) => s + e.actualLT, 0)).toFixed(1);
+        const vat = data.nodes.filter(n => n.type === 'process').reduce((s, n) => s + n.actualLT, 0).toFixed(1);
+        const nvat = (totalLT - vat).toFixed(1);
+        const pce = ((vat / totalLT) * 100).toFixed(1);
+        const totalInv = data.nodes.reduce((s, n) => s + n.actualInv, 0);
+
+        document.getElementById('kpi-mlt').innerText = totalLT + ' d';
+        document.getElementById('kpi-vat').innerText = vat + ' d';
+        document.getElementById('kpi-nvat').innerText = nvat + ' d';
+        document.getElementById('kpi-pce').innerText = pce + ' %';
+        document.getElementById('kpi-inv').innerText = '¥ ' + (totalInv * 0.02).toFixed(2) + ' M';
+        
+        document.getElementById('timestamp').innerText = new Date().toLocaleTimeString();
+    }
+
+    function refreshData() {
+        renderVSM();
+        timeLeft = REFRESH_INTERVAL;
+        updateProgressBar();
+    }
+
+    function updateProgressBar() {
+        const percent = ((REFRESH_INTERVAL - timeLeft) / REFRESH_INTERVAL) * 100;
+        document.getElementById('progress-bar').style.width = percent + "%";
+    }
+
+    window.onload = () => {
+        renderVSM();
+        setInterval(() => {
+            timeLeft--;
+            if (timeLeft <= 0) refreshData();
+            updateProgressBar();
+        }, 1000);
+    };
+
+    window.onresize = renderVSM;
+</script>
+
+</body>
+</html>
